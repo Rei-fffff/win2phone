@@ -24,7 +24,7 @@ INSTANCE_KEY = "win2phone-console-v1"
 
 # app.py installs the stdout tee (log ring buffer + app.log) at import time,
 # and exposes the App class that owns the host and the adb watchdog.
-from app import App, LOG, adb_path          # noqa: E402
+from app import App, LOG, adb_path, print_displays  # noqa: E402
 from config import SCALE_LABEL, parse_args  # noqa: E402
 
 STYLE = """
@@ -446,6 +446,10 @@ def _raise_existing(srv: QLocalServer, win: QWidget) -> None:
 
 def main() -> int:
     cfg = parse_args()
+    if cfg.list_only:
+        print_displays()
+        return 0
+
     app = QApplication(sys.argv)
     app.setFont(QFont("Microsoft YaHei UI", 9))
 

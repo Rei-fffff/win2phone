@@ -3,12 +3,42 @@
 把安卓手机变成 Windows 的**第二块显示器**。
 
 不是投屏镜像：Windows 里会真的多出一块屏，窗口可以拖过去，鼠标能从你指定的那条边穿过去，
-手机端看到的就是那块屏的完整桌面（有自己的任务栏）。
+手机端看到的就是那块屏的完整桌面（有自己的任务栏和壁纸）。
 
-![手机上的 Windows 第二块屏](screenshot.png)
+![Windows 10/11](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D6?logo=windows&logoColor=white)
+![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
+![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white)
+![MIT](https://img.shields.io/badge/License-MIT-2ea44f)
 
-*手机（1080×2400）显示的就是 Windows 里那块虚拟屏：独立壁纸、独立任务栏、右上角「断开」，
+<img src="docs/second-screen.jpg" width="300" alt="手机上的 Windows 第二块屏">
+
+*手机（1080×2400）显示的就是 Windows 里那块虚拟屏：独立壁纸、独立任务栏、右上角「断开」。
 画面里的白色箭头是 PC 端合成进视频帧的鼠标光标。*
+
+## 目录
+
+- [它和投屏软件不是一回事](#它和投屏软件不是一回事)
+- [功能](#功能)
+- [截图](#截图)
+- [依赖](#依赖)
+- [快速开始](#快速开始)
+- [目录结构](#目录结构)
+- [操作](#操作)
+- [常见问题](#常见问题)
+- [已知限制](#已知限制)
+- [参与](#参与)
+- [许可](#许可)
+
+## 它和投屏软件不是一回事
+
+| 对比项 | scrcpy 之类的投屏 | Win2Phone |
+|---|---|---|
+| 方向 | 手机 → 电脑 | 电脑 → 手机 |
+| 电脑里发生什么 | 没有变化 | 真的多出一块显示器 |
+| 手机显示什么 | 手机自己的画面 | 电脑上那块屏的桌面 |
+| 典型用途 | 在电脑上操作手机 | 给笔记本加一块副屏 |
+
+代价是：只支持 Windows，需要装虚拟显示器驱动，没有音频转发。
 
 ## 功能
 
@@ -27,18 +57,31 @@
 
 画面链路（默认）：`DXGI 桌面复制 → D3D11 纹理 → NVENC H.264 → TCP 19010 → 手机 MediaCodec 硬解 → SurfaceView`
 回退链路：`mss GDI 抓屏 → 合成光标 → FFmpeg H.264 → TCP 19010 → 同上`
-控制链路：`TCP 19011`，行分隔 JSON，手机 App 与控制台页面共用状态。
+控制链路：`TCP 19011`，行分隔 JSON，手机 App 与电脑端窗口共用同一份状态。
 
 采集后端在每次视频会话开始时自动选择：只有编码器是 NVENC、且**恰好一个** DXGI 输出
 与虚拟屏尺寸相同时才走 ddagrab。多个输出尺寸撞车时不猜，直接回退 mss——
-抓错屏把笔记本画面推给手机，比慢一点糟得多。状态页可以看到实际用的是哪个。
+抓错屏把笔记本画面推给手机，比慢一点糟得多。窗口的「状态」区能看到实际用的是哪个。
 
 ddagrab 路径的细节：
+
 - 光标由 FFmpeg 的 `draw_mouse=1` 画进桌面复制帧，不需要 `cursor.py` 逐像素合成
 - **不能**传 `-pix_fmt yuv420p`：d3d11 硬件帧无法自动转到 CPU 格式，NVENC 默认就输出 yuv420p
-- DXGI 输出失效（`DXGI_ERROR_ACCESS_LOST`）时 FFmpeg 可能仍返回 0，所以按"码流静默 3 秒"判断并重启会话
+- DXGI 输出失效（`DXGI_ERROR_ACCESS_LOST`）时 FFmpeg 可能仍返回 0，所以按「码流静默 3 秒」判断并重启会话
 
-## 依赖项
+## 截图
+
+**电脑端**：一个窗口就是全部。打开窗口的同时主机已经在跑，没有浏览器，也没有第二个终端。
+
+![电脑端控制台](docs/console.png)
+
+**手机端**：深色卡片风格，USB 一键连接，连上后全屏出画、只留一个「断开」。
+
+<img src="docs/connect.png" width="320" alt="手机端连接页">
+
+> 手机端截图取自 Android 17 模拟器，真机界面一致。
+
+## 依赖
 
 ### 电脑端
 
@@ -46,7 +89,7 @@ ddagrab 路径的细节：
 |---|---|---|
 | Windows | 10 / 11 x64 | 显示配置 API（SetDisplayConfig） |
 | [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) | 25.7.x | 唯一的第三方组件，提供那块虚拟屏 |
-| Python | 3.10+ | 运行 `pc/` 下的主机与窗口（PyQt5 见 `requirements.txt`） |
+| Python | 3.10+ | 运行 `pc/` 下的主机与控制窗口（PyQt5 见 `requirements.txt`） |
 | FFmpeg | 由 `imageio-ffmpeg` 自带 | H.264 编码；N 卡走 NVENC，无 N 卡自动回退 libx264 |
 | mss / pywin32 | 见 `pc/requirements.txt` | mss 只用于回退抓屏，pywin32 用于 Win32 调用 |
 
@@ -58,35 +101,9 @@ ddagrab 路径的细节：
 | 开发者选项 | 打开「USB 调试」并授权本机（USB 模式必需；WiFi 模式不需要） |
 | root | 不需要 |
 
-## 目录结构
+## 快速开始
 
-真正参与运行的文件如下，其余（`.venv/`、`build/`、`.gradle/`、`local.properties`）都在 `.gitignore` 里。
-
-```
-win2phone/
-├─ start.bat                    一键启动（单窗口，无控制台窗口、无浏览器）
-├─ protocol.md                  视频帧格式与控制消息定义
-├─ screenshot.png               手机端实拍（虚拟屏内容）
-├─ p1_connect.png               手机端连接界面截图
-├─ pc/                          Windows 端
-│  ├─ gui.py                    单窗口控制台（PyQt5），打开即启动主机
-│  ├─ app.py                    控制台后端：主机生命周期 + adb 看门狗（直接运行仍可开旧网页面板）
-│  ├─ host.py                   主机：采集 → H.264 → TCP、控制通道、虚拟屏生命周期
-│  ├─ capture.py                采集后端：探测 DXGI 输出、ddagrab / mss 选择与回退
-│  ├─ display.py                虚拟显示器：枚举、接入/摘除、定位、改分辨率
-│  ├─ cursor.py                 把鼠标光标合成进视频帧
-│  ├─ config.py                 命令行参数
-│  ├─ vdd_settings.xml          虚拟显示器的分辨率列表（要装到 C:\VirtualDisplayDriver）
-│  ├─ requirements.txt          Python 依赖
-│  ├─ selftest.py               不接手机时的视频通道回环自检
-│  └─ fetch_wheels.py           可选：pip 装不上时直取 wheel 离线安装
-└─ android/                     手机端（Android Studio 工程，纯平台 API，无 AndroidX）
-   └─ app/src/main/java/com/example/win2phone/MainActivity.kt
-```
-
-## 安装
-
-以下三步只需做一次。
+三步，只需做一次。
 
 ### 1. 装虚拟显示器驱动
 
@@ -109,7 +126,7 @@ copy /Y "%~dp0pc\vdd_settings.xml" "C:\VirtualDisplayDriver\vdd_settings.xml"
 供窗口里的「③ 分辨率 / 字号」四档切换使用。
 **改过这个文件后要重启虚拟屏设备**（管理员：`devcon restart Root\MttVDD`）才生效。
 
-> ⚠️ 更新显卡驱动前先卸载 VDD，否则可能黑屏。
+> 更新显卡驱动前先卸载 VDD，否则可能黑屏。
 
 ### 2. 装 Python 依赖
 
@@ -117,7 +134,7 @@ copy /Y "%~dp0pc\vdd_settings.xml" "C:\VirtualDisplayDriver\vdd_settings.xml"
 cd pc
 python -m venv .venv
 .venv/Scripts/python.exe -m pip install -r requirements.txt
-.venv/Scripts/python.exe host.py --list      # 应能看到 Virtual Display Driver
+.venv/Scripts/python.exe gui.py --list      # 应能看到 Virtual Display Driver
 ```
 
 若 `pip install` 因网络问题失败，可用 `pc/fetch_wheels.py` 直取 wheel 后离线安装。
@@ -134,6 +151,32 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 `android/local.properties` 里的 `sdk.dir` 指向本机 SDK，首次打开由 Android Studio 生成。
 项目 `compileSdk 35`，若提示缺平台版本，在 SDK Manager 里补装即可。
+
+## 目录结构
+
+真正参与运行的文件如下，其余（`.venv/`、`build/`、`.gradle/`、`local.properties`）都在 `.gitignore` 里。
+
+```
+win2phone/
+├─ start.bat                    一键启动（单窗口，无控制台窗口、无浏览器）
+├─ protocol.md                  视频帧格式与控制消息定义
+├─ LICENSE                      MIT
+├─ docs/                        文档配图
+├─ pc/                          Windows 端
+│  ├─ gui.py                    入口：单窗口控制台（PyQt5），打开即启动主机
+│  ├─ app.py                    后端：主机生命周期 + adb 看门狗（直接运行可开旧网页面板）
+│  ├─ host.py                   主机：采集 → H.264 → TCP、控制通道、虚拟屏生命周期
+│  ├─ capture.py                采集后端：探测 DXGI 输出、ddagrab / mss 选择与回退
+│  ├─ display.py                虚拟显示器：枚举、接入/摘除、定位、改分辨率
+│  ├─ cursor.py                 把鼠标光标合成进视频帧
+│  ├─ config.py                 命令行参数
+│  ├─ vdd_settings.xml          虚拟显示器的分辨率列表（要装到 C:\VirtualDisplayDriver）
+│  ├─ requirements.txt          Python 依赖
+│  ├─ selftest.py               不接手机时的视频通道回环自检
+│  └─ fetch_wheels.py           可选：pip 装不上时直取 wheel 离线安装
+└─ android/                     手机端（Android Studio 工程，纯平台 API，无 AndroidX）
+   └─ app/src/main/java/com/example/win2phone/MainActivity.kt
+```
 
 ## 操作
 
@@ -158,6 +201,9 @@ cd pc
 .venv/Scripts/python.exe gui.py --side left         # 摆到左侧
 .venv/Scripts/python.exe gui.py --list              # 只看显示器状态后退出
 ```
+
+> 想用以前的浏览器控制台：`python app.py --no-browser`，页面在 <http://127.0.0.1:19012/>。
+> 这条路径留作排错兜底，正常使用不需要。
 
 ### 窗口
 
@@ -204,8 +250,6 @@ cd pc
 
 连上后手机全屏显示那块虚拟屏，右上角只有一个半透明「断开」按钮。返回键同样是断开。
 
-![手机端](p1_connect.png)
-
 ### 停止
 
 点窗口右下角「退出」。虚拟屏会从 Windows 里消失。
@@ -222,7 +266,7 @@ cd pc
 |---|---|
 | 窗口提示「主机未运行」 | 看「⑤ 日志」里的报错。最常见是端口被占（已有一个主机在跑）或 VDD 没装好 |
 | 窗口显示 `display_applied: false` | VDD 没装好或虚拟屏没接入桌面。跑 `gui.py --list` 确认有 `Virtual Display Driver` 且不是 detached |
-| 手机连不上，报 `ConnectException` | 先看「③ USB 连接」里的端口映射状态，点一次「重建端口映射」。仍不行就查 19010 端口是否在监听 |
+| 手机连不上，报 `ConnectException` | 先看「④ USB 端口映射」里的状态，点一次「重建映射」。仍不行就查 19010 端口是否在监听 |
 | 之前能连，过一会儿就连不上 | USB 重新枚举会让 `adb reverse` 失效。控制台空闲时每 5 秒检查并自动重建，也可以手动重建 |
 | 启动就报端口占用 | 已经有一个 Win2Phone 在跑（可能是隐藏窗口的 `pythonw.exe`），先退掉它 |
 | 手机黑屏但显示「已连接」 | 看 logcat（`adb logcat -s Win2Phone`）里有没有解码器 `configure failed`。多半是分辨率超出硬解能力，切到 50% 档再试 |
@@ -237,4 +281,14 @@ cd pc
 - 摘除虚拟屏用的是「只保留内置屏」的系统拓扑，**如果接了真实外接显示器，会被一起摘掉**
 - 没有音频转发
 
+## 参与
+
+- 提 issue 时说清 Windows 版本、显卡、VDD 版本，以及「⑤ 日志」里对应的报错
+- 改采集 / 编码相关的代码前，先跑 `pc/selftest.py` 留一份基线：它不需要手机，直接验证 H.264 输出是否正常
+- 提交 PR 前至少确认 `python -m py_compile` 通过、`selftest.py` 仍然 PASS
+
 协议细节（帧格式、控制消息、坐标映射）见 [protocol.md](protocol.md)。
+
+## 许可
+
+[MIT](LICENSE) © 2026 Rei-fffff

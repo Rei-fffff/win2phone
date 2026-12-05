@@ -277,7 +277,20 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             "不需要 root，也不需要同一网络。\n" +
             "首次使用请确保电脑已打开 Win2Phone。"))
         box.addView(info)
+        box.addFooter()
         return box
+    }
+
+    /** 把内容顶到上方，底部留一行版本信息，免得长屏下面空一大片。 */
+    private fun LinearLayout.addFooter() {
+        addView(View(this@MainActivity), LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        addView(TextView(this@MainActivity).apply {
+            text = "v0.1 · 开源项目 · github.com/Rei-fffff/win2phone"
+            textSize = 11f
+            setTextColor(Color.parseColor("#4A5560"))
+            gravity = Gravity.CENTER_HORIZONTAL
+        })
     }
 
     /** Page 2: enter the PC LAN address. */
@@ -332,6 +345,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         addressStatus = hint("未连接")
         statusCard.addView(addressStatus)
         box.addView(statusCard)
+        box.addFooter()
         return box
     }
 

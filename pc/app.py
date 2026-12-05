@@ -702,15 +702,21 @@ def shutdown() -> None:
 
 
 # --------------------------------------------------------------------- main
+def print_displays() -> None:
+    """--list 的实现：列出所有显示器和 mss 看到的桌面矩形。"""
+    import mss
+    import display as disp
+
+    print(disp.describe())
+    with mss.mss() as sct:
+        for i, m in enumerate(sct.monitors):
+            print(f"  mss[{i}] {m}")
+
+
 def main() -> int:
     cfg = parse_args()
     if cfg.list_only:
-        import mss
-        import display as disp
-        print(disp.describe())
-        with mss.mss() as sct:
-            for i, m in enumerate(sct.monitors):
-                print(f"  mss[{i}] {m}")
+        print_displays()
         return 0
 
     global SERVER
