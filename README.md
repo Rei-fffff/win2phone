@@ -15,6 +15,7 @@
 | 功能 | 说明 |
 |---|---|
 | 真扩展屏 | 通过虚拟显示器驱动（VDD）在 Windows 中新增一块显示器，可拖窗口、可当主屏 |
+| GPU 采集 | 默认走 DXGI 桌面复制（ddagrab）：D3D11 纹理直送 NVENC，不经 CPU 拷贝，光标由 FFmpeg 画进画面；不可用时自动回退 mss |
 | 原生比例 | 虚拟屏按手机屏幕 9:20 定制（竖屏 1080×2400 / 横屏 2400×1080），1:1 显示，不变形不留黑边 |
 | 字号可调 | 4 档像素比例 100 / 75 / 67 / 50%，每档都是 9:20 的整数约分，**只减像素不改比例，所以放大字号也不会拉伸** |
 | 摆放位置 | 上 / 下 / 左 / 右 四选一，决定鼠标从哪条边穿到手机；修改的是 Windows 显示器实际位置 |
@@ -24,8 +25,18 @@
 | USB / 局域网 | USB 走 `adb reverse`（不需要 root），WiFi 直接连 IP，两者协议完全相同 |
 | 生命周期 | 手机断开时保留虚拟屏（重连即出画）；退出主机时摘除虚拟屏 |
 
-画面链路：`mss 抓屏 → 合成光标 → FFmpeg H.264 → TCP 19010 → 手机 MediaCodec 硬解 → SurfaceView`
-控制链路：`TCP 19011`，行分隔 JSON，手机 App 与 PC 面板可同时在线。
+画面链路（默认）：`DXGI 桌面复制 → D3D11 纹理 → NVENC H.264 → TCP 19010 → 手机 MediaCodec 硬解 → SurfaceView`
+回退链路：`mss GDI 抓屏 → 合成光标 → FFmpeg H.264 → TCP 19010 → 同上`
+控制链路：`TCP 19011`，行分隔 JSON，手机 App 与控制台页面共用状态。
+
+采集后端在每次视频会话开始时自动选择：只有编码器是 NVENC、且**恰好一个** DXGI 输出
+与虚拟屏尺寸相同时才走 ddagrab。多个输出尺寸撞车时不猜，直接回退 mss——
+抓错屏把笔记本画面推给手机，比慢一点糟得多。状态页可以看到实际用的是哪个。
+
+ddagrab 路径的细节：
+- 光标由 FFmpeg 的 `draw_mouse=1` 画进桌面复制帧，不需要 `cursor.py` 逐像素合成
+- **不能**传 `-pix_fmt yuv420p`：d3d11 硬件帧无法自动转到 CPU 格式，NVENC 默认就输出 yuv420p
+- DXGI 输出失效（`DXGI_ERROR_ACCESS_LOST`）时 FFmpeg 可能仍返回 0，所以按"码流静默 3 秒"判断并重启会话
 
 ## 依赖项
 
@@ -37,7 +48,7 @@
 | [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) | 25.7.x | 唯一的第三方组件，提供那块虚拟屏 |
 | Python | 3.10+ | 运行 `pc/` 下的主机与面板 |
 | FFmpeg | 由 `imageio-ffmpeg` 自带 | H.264 编码；N 卡走 NVENC，无 N 卡自动回退 libx264 |
-| mss / pywin32 | 见 `pc/requirements.txt` | 抓屏 / Win32 调用 |
+| mss / pywin32 | 见 `pc/requirements.txt` | mss 只用于回退抓屏，pywin32 用于 Win32 调用 |
 
 ### 手机端
 
@@ -60,6 +71,7 @@ win2phone/
 ├─ pc/                          Windows 端
 │  ├─ app.py                    控制台：主机 + 网页界面跑在同一个进程里
 │  ├─ host.py                   主机：抓屏 → H.264 → TCP、控制通道、虚拟屏生命周期
+│  ├─ capture.py                采集后端：探测 DXGI 输出、ddagrab / mss 选择与回退
 │  ├─ display.py                虚拟显示器：枚举、接入/摘除、定位、改分辨率
 │  ├─ cursor.py                 把鼠标光标合成进视频帧
 │  ├─ config.py                 命令行参数
@@ -139,6 +151,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 cd pc
 .venv/Scripts/python.exe app.py                        # 30fps / 14M / 竖屏 67% / 主屏右侧
 .venv/Scripts/python.exe app.py --scale 50             # 字再大一号（540×1200）
+.venv/Scripts/python.exe app.py --capture gdi           # 强制用 mss 抓屏（排错用）
 .venv/Scripts/python.exe app.py --side left            # 摆到左侧
 .venv/Scripts/python.exe app.py --no-browser           # 不自动开浏览器
 .venv/Scripts/python.exe app.py --list                 # 只看显示器状态后退出
@@ -150,7 +163,7 @@ cd pc
 
 | 区块 | 作用 |
 |---|---|
-| **状态** | 手机是否已连接、虚拟屏设备名、分辨率与坐标、编码器 / 帧率 / 码率 |
+| **状态** | 手机是否已连接、虚拟屏设备名、分辨率与坐标、编码器 / 帧率 / 码率、**当前采集后端** |
 | **① 手机摆放位置** | 上 / 左 / 右 / 下，决定鼠标从哪条边穿过去；改的是 Windows 里虚拟屏的实际位置 |
 | **② 屏幕方向** | 横屏 / 竖屏，切换会改虚拟屏分辨率，手机自动旋转并重连（约 1 秒中断） |
 | **③ 分辨率 / 字号** | 100 / 75 / 67 / 50% 四档。档位越低桌面元素越大、字越好读 |

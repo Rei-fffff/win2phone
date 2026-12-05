@@ -393,6 +393,7 @@ pre#log{background:#0f1720;color:#c9d6e2;border-radius:8px;padding:10px;height:2
     <div class="k">虚拟屏</div><div class="v" id="v-vdd">—</div>
     <div class="k">分辨率</div><div class="v" id="v-res">—</div>
     <div class="k">编码器</div><div class="v" id="v-codec">—</div>
+    <div class="k">采集</div><div class="v" id="v-capture">—</div>
     <div class="k">提示</div><div class="v" id="v-note">—</div>
   </div>
 </div>
@@ -495,6 +496,9 @@ function paint(s){
   el('v-vdd').textContent = host.vdd || (host.debug_monitor != null ? '调试模式 mss[' + host.debug_monitor + ']' : '—');
   el('v-res').textContent = d.width ? (d.width + '×' + d.height + '  @ (' + d.left + ',' + d.top + ')') : '—';
   el('v-codec').textContent = host.codec ? (host.codec + ' / ' + host.fps + ' fps / ' + host.bitrate) : '—';
+  const capNote = host.capture_note || '';
+  el('v-capture').textContent = (host.capture_backend || '—') +
+      (capNote ? ('（' + (capNote.length > 48 ? capNote.slice(0, 48) + '…' : capNote) + '）') : '');
   el('v-note').textContent = d.note || (d.display_applied === false ? '虚拟屏设置未生效' : '正常');
 
   document.querySelectorAll('[data-side]').forEach(function(b){

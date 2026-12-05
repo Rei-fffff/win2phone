@@ -72,6 +72,7 @@ import mss                       # noqa: E402
 import win32api                  # noqa: E402
 
 import display as disp           # noqa: E402
+import capture as cap            # noqa: E402
 from config import SCALES, Config, parse_args   # noqa: E402
 from cursor import CursorCompositor     # noqa: E402
 
@@ -81,6 +82,10 @@ SIDE_LABEL = {"right": "右", "left": "左", "top": "上", "bottom": "下"}
 # 手指点两次的落点差几十像素是常态，所以要按归一化坐标缝合。
 DOUBLE_CLICK_SLOP = 0.03      # 720 宽虚拟屏约 22 px，1080 宽约 32 px
 DOUBLE_CLICK_WINDOW = 0.5     # 秒，与系统双击时间默认值一致
+
+# DXGI_ERROR_ACCESS_LOST can make ddagrab stop producing frames while FFmpeg
+# still exits 0. Detect silence rather than trusting the return code.
+CAPTURE_STALL_LIMIT = 3.0     # 秒
 
 # app.py runs under pythonw (no console); without this every ffmpeg launch
 # would flash a console window on top of whatever the user is doing.
@@ -202,21 +207,10 @@ def pick_codec(cfg: Config) -> str:
     return "x264"
 
 
-def ffmpeg_cmd(cfg: Config, w: int, h: int, codec: str) -> list[str]:
-    if codec == "nvenc":
-        # FFmpeg 9.x rejects `-rc cbr-ld-h264` ("Undefined constant 'ld-h264'").
-        venc = ["-c:v", "h264_nvenc", "-preset", "p1", "-tune", "ull"]
-    else:
-        venc = ["-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency"]
-    return [
-        cfg.ffmpeg, "-hide_banner", "-loglevel", "error",
-        "-f", "rawvideo", "-pix_fmt", "bgra",
-        "-s", f"{w}x{h}", "-r", str(cfg.fps), "-i", "pipe:0",
-        "-an", *venc, "-b:v", cfg.bitrate, "-g", str(cfg.fps),
-        # B-frames force reordering in MediaCodec; forbidden for a live desktop.
-        "-bf", "0",
-        "-pix_fmt", "yuv420p", "-f", "h264", "pipe:1",
-    ]
+def ffmpeg_cmd(cfg: Config, w: int, h: int, codec: str,
+               backend: str = "gdi", output_idx: int | None = None) -> list[str]:
+    """Build the capture+encode command. See capture.build_ffmpeg_cmd."""
+    return cap.build_ffmpeg_cmd(cfg, w, h, codec, backend, output_idx)
 
 
 # ------------------------------------------------------------ virtual display
@@ -327,6 +321,8 @@ class ControlHub:
         self.video_clients = 0
         self.last_error = ""
         self.last_session_end = 0.0
+        self.capture_backend = "gdi"
+        self.capture_note = ""
         # 双击缝合状态
         self._last_tap: tuple[float, float, float] | None = None   # (t, nx, ny)
         self._snap: tuple[float, float] | None = None
@@ -509,16 +505,38 @@ def serve_stream(cfg: Config, conn: socket.socket, stop: threading.Event,
         hub.mon = mon
 
     w, h = mon["width"], mon["height"]
-    print(f"[capture] {w}x{h} @ ({mon['left']},{mon['top']}) codec={hub.codec}")
 
+    # ---- pick capture backend -------------------------------------------
+    # ddagrab outputs a D3D11 texture straight into NVENC; no BGRA copy, and
+    # FFmpeg draws the cursor itself. Only safe when the encoder is NVENC, and
+    # only when exactly one DXGI output has the virtual display's size.
+    backend = "gdi"
+    output_idx: int | None = None
+    if cfg.capture == "gdi":
+        why = "用户指定 gdi"
+    elif hub.codec != "nvenc":
+        why = "编码器不是 NVENC，沿用 mss"
+    else:
+        output_idx, why = cap.select_output(cfg.ffmpeg, w, h)
+        if output_idx is not None:
+            backend = "ddagrab"
+        elif cfg.capture == "ddagrab":
+            raise RuntimeError(f"用户指定 ddagrab，但无法定位虚拟屏：{why}")
+    hub.capture_backend = backend
+    hub.capture_note = why
+    print(f"[capture] backend={backend} ({why}) {w}x{h} "
+          f"@ ({mon['left']},{mon['top']}) codec={hub.codec}")
+
+    stdin_mode = subprocess.PIPE if backend == "gdi" else subprocess.DEVNULL
     proc = subprocess.Popen(
-        ffmpeg_cmd(cfg, w, h, hub.codec),
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        ffmpeg_cmd(cfg, w, h, hub.codec, backend, output_idx),
+        stdin=stdin_mode, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         creationflags=_NO_WINDOW,
     )
     chunks: queue.Queue = queue.Queue()
     alive = threading.Event()
     alive.set()
+    last_data = [time.time()]
 
     def read_stdout() -> None:
         """Read whatever is available, never wait for the buffer to fill.
@@ -536,12 +554,15 @@ def serve_stream(cfg: Config, conn: socket.socket, stop: threading.Event,
                 break
             if not data:
                 break
+            last_data[0] = time.time()
             chunks.put(data)
         chunks.put(None)
 
     threading.Thread(target=read_stdout, daemon=True).start()
 
     buf = bytearray()
+    sent_frames = [0]
+    last_report = [time.time()]
 
     def pump() -> None:
         while alive.is_set():
@@ -551,29 +572,48 @@ def serve_stream(cfg: Config, conn: socket.socket, stop: threading.Event,
                 return
             buf.extend(data)
             for nal in split_annexb(buf):
+                # VCL NALs (1 = non-IDR slice, 5 = IDR) are one encoded frame.
+                if len(nal) > 3 and (nal[3] & 0x1F) in (1, 5):
+                    sent_frames[0] += 1
                 try:
                     conn.sendall(struct.pack(">I", len(nal)) + nal)
                 except OSError:
                     alive.clear()
                     return
+            now = time.time()
+            if now - last_report[0] >= 3.0:
+                print(f"[capture] 实际发送 {sent_frames[0] / (now - last_report[0]):.1f} fps")
+                sent_frames[0] = 0
+                last_report[0] = now
 
     threading.Thread(target=pump, daemon=True).start()
 
-    compositor = CursorCompositor()
+    compositor = CursorCompositor() if backend == "gdi" else None
     interval = 1.0 / cfg.fps
     try:
-        with mss.mss() as sct:
+        if backend == "ddagrab":
+            # FFmpeg owns the whole capture->encode loop. Just keep an eye on
+            # it: DXGI_ERROR_ACCESS_LOST can make it stop producing frames
+            # while still reporting exit code 0, so detect silence instead.
             while (not stop.is_set() and alive.is_set()
                    and not hub.restart.is_set()):
-                t0 = time.time()
-                frame = sct.grab(mon)
-                # mss/BitBlt never sees the cursor on an IddCx display.
-                compositor.draw(frame.raw, mon)
-                proc.stdin.write(frame.raw)
-                proc.stdin.flush()
-                remain = interval - (time.time() - t0)
-                if remain > 0:
-                    time.sleep(remain)
+                time.sleep(0.2)
+                if time.time() - last_data[0] > CAPTURE_STALL_LIMIT:
+                    print("[capture] 码流静默，判定 DXGI 失效，重启本会话")
+                    break
+        else:
+            with mss.mss() as sct:
+                while (not stop.is_set() and alive.is_set()
+                       and not hub.restart.is_set()):
+                    t0 = time.time()
+                    frame = sct.grab(mon)
+                    # mss/BitBlt never sees the cursor on an IddCx display.
+                    compositor.draw(frame.raw, mon)
+                    proc.stdin.write(frame.raw)
+                    proc.stdin.flush()
+                    remain = interval - (time.time() - t0)
+                    if remain > 0:
+                        time.sleep(remain)
     except (BrokenPipeError, OSError, mss.exception.ScreenShotError) as exc:
         print(f"[capture] stream stopped: {exc}")
     finally:
@@ -847,10 +887,13 @@ class Host:
             "codec": self.cfg.codec,
             "vdd": self.vd.device if self.vd else "",
             "debug_monitor": self.cfg.monitor,
+            "capture": self.cfg.capture,
         }
         if self.hub is not None:
             with self.hub.lock:
                 out["video_clients"] = self.hub.video_clients
+            out["capture_backend"] = self.hub.capture_backend
+            out["capture_note"] = self.hub.capture_note
             out["last_session_end"] = self.hub.last_session_end
             out["last_error"] = self.hub.last_error
         return out

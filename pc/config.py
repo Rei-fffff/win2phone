@@ -44,6 +44,7 @@ class Config:
     codec: str = "auto"            # auto | nvenc | x264
     side: str = "right"            # right | left | top | bottom
     scale: str = "67"              # 100 | 75 | 67 | 50（像素档位，比例不变）
+    capture: str = "auto"          # auto | ddagrab | gdi（采集后端）
     portrait: tuple[int, int] = (1080, 2400)
     landscape: tuple[int, int] = (2400, 1080)
     ffmpeg: str = ""               # empty -> resolve from imageio-ffmpeg
@@ -70,6 +71,9 @@ def parse_args(argv: list[str] | None = None) -> Config:
     p.add_argument("--scale", choices=SCALE_CHOICES, default="67",
                    help="pixel scale of the virtual display; the 9:20 aspect ratio "
                         "never changes, so nothing is stretched. Lower = bigger text")
+    p.add_argument("--capture", choices=["auto", "ddagrab", "gdi"], default="auto",
+                   help="capture backend: ddagrab = DXGI desktop duplication "
+                        "(GPU zero-copy, draws cursor); gdi = mss BitBlt fallback")
     p.add_argument("--portrait", type=parse_size, default=(1080, 2400),
                    help="virtual display mode when the phone is upright")
     p.add_argument("--landscape", type=parse_size, default=(2400, 1080),
@@ -90,7 +94,8 @@ def parse_args(argv: list[str] | None = None) -> Config:
     return Config(
         video_port=a.video_port, control_port=a.control_port,
         web_port=a.web_port, fps=a.fps, bitrate=a.bitrate, codec=a.codec,
-        side=a.side, scale=a.scale, portrait=a.portrait, landscape=a.landscape,
+        side=a.side, scale=a.scale, capture=a.capture,
+        portrait=a.portrait, landscape=a.landscape,
         ffmpeg=a.ffmpeg, monitor=a.monitor, list_only=a.list_only,
         browser=a.browser, detach_on_exit=a.detach_on_exit,
     )
