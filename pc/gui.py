@@ -13,10 +13,14 @@ import threading
 
 from PyQt5.QtCore import Qt, QTimer
 from PyQt5.QtGui import QFont
+from PyQt5.QtNetwork import QLocalServer, QLocalSocket
 from PyQt5.QtWidgets import (
     QApplication, QButtonGroup, QGroupBox, QHBoxLayout, QLabel,
     QPlainTextEdit, QPushButton, QVBoxLayout, QWidget,
 )
+
+# 单实例锁的名字。第二份启动时不去抢 19010，而是把已有窗口叫到前台。
+INSTANCE_KEY = "win2phone-console-v1"
 
 # app.py installs the stdout tee (log ring buffer + app.log) at import time,
 # and exposes the App class that owns the host and the adb watchdog.
@@ -44,6 +48,8 @@ QPushButton#danger:hover { border-color:#c62828; color:#c62828; }
 QPlainTextEdit { background:#111923; color:#c9d6e2; border-radius:7px;
                  font-family:Consolas,'Courier New'; font-size:11px; }
 QLabel#kv_key { color:#90a4ae; }
+QLabel#banner { background:#fdecea; color:#b3261e; border:1px solid #f3c9c5;
+                border-radius:7px; padding:8px 10px; }
 """
 
 
@@ -54,6 +60,7 @@ class MainWindow(QWidget):
         self.cfg = cfg
         self.log_seq = 0
         self.stop_event = threading.Event()
+        self._retries = 0
         self.setWindowTitle("Win2Phone 控制台")
         self.setMinimumWidth(460)
         self.setStyleSheet(STYLE)
@@ -73,6 +80,26 @@ class MainWindow(QWidget):
         ok, err = self.app.start_host()
         if not ok:
             print(f"[error] 主机启动失败：{err}")
+            self._show_error(err)
+            self.refresh()
+            # 上一个实例可能正在退出，端口还没释放。隔一会儿重试两次，
+            # 免得用户看到窗口却什么都没在跑。
+            QTimer.singleShot(1500, self._retry_start)
+            return
+        self.refresh()
+
+    def _retry_start(self) -> None:
+        if self._retries >= 3:
+            return
+        self._retries += 1
+        ok, err = self.app.start_host()
+        if ok:
+            self._show_error(None)
+            self._log_line("[app] 主机已就绪")
+        elif self._retries < 3:
+            QTimer.singleShot(1500, self._retry_start)
+        else:
+            self._show_error(err)
         self.refresh()
 
     # ------------------------------------------------------------------ UI
@@ -90,6 +117,14 @@ class MainWindow(QWidget):
         head.addWidget(self.pill)
         head.addStretch(1)
         root.addLayout(head)
+
+        # 主机起不来时在这里显示原因，不要只写进日志里等用户去翻。
+        self.banner = QLabel()
+        self.banner.setObjectName("banner")
+        self.banner.setWordWrap(True)
+        self.banner.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.banner.hide()
+        root.addWidget(self.banner)
 
         # ---- status -------------------------------------------------------
         st = QGroupBox("状态")
@@ -141,7 +176,7 @@ class MainWindow(QWidget):
         orient = QGroupBox("② 屏幕方向")
         og = QHBoxLayout(orient)
         self.orient_group = QButtonGroup(self)
-        for label, value in (("横屏 ▭", "landscape"), ("竖屏 ▯", "portrait")):
+        for label, value in (("横屏", "landscape"), ("竖屏", "portrait")):
             og.addWidget(self._check_btn(label, value))
         root.addWidget(orient)
 
@@ -228,7 +263,12 @@ class MainWindow(QWidget):
 
     def _on_restart(self) -> None:
         ok, err = self.app.start_host(detach_first=True)
-        self._log_line("[app] 主机已重启" if ok else f"[error] {err}")
+        if ok:
+            self._show_error(None)
+            self._log_line("[app] 主机已重启")
+        else:
+            self._show_error(err)
+            self._log_line(f"[error] {err}")
         self.refresh()
 
     # -------------------------------------------------------------- refresh
@@ -254,13 +294,18 @@ class MainWindow(QWidget):
 
         self.labels["phone"].setText(
             "已连接" if host.get("video_clients", 0) else "未连接")
-        self.labels["vdd"].setText(host.get("vdd") or "—")
-        self.labels["res"].setText(
-            f"{disp.get('width', '?')}×{disp.get('height', '?')}  "
-            f"@ ({disp.get('left', '?')},{disp.get('top', '?')})")
-        self.labels["codec"].setText(
-            f"{host.get('codec', '?')} / {host.get('fps', '?')} fps / "
-            f"{host.get('bitrate', '?')}")
+        alive = bool(host.get("running"))
+        if not alive:
+            for key in ("vdd", "res", "codec"):
+                self.labels[key].setText("—")
+        else:
+            self.labels["vdd"].setText(host.get("vdd") or "—")
+            self.labels["res"].setText(
+                f"{disp.get('width', '?')}×{disp.get('height', '?')}  "
+                f"@ ({disp.get('left', '?')},{disp.get('top', '?')})")
+            self.labels["codec"].setText(
+                f"{host.get('codec', '?')} / {host.get('fps', '?')} fps / "
+                f"{host.get('bitrate', '?')}")
         cap = host.get("capture_backend") or ""
         if cap:
             self.labels["capture"].setText(
@@ -290,17 +335,126 @@ class MainWindow(QWidget):
     def _log_line(self, text: str) -> None:
         self.log.appendPlainText(text)
 
+    def _show_error(self, msg: str | None) -> None:
+        if msg:
+            self.banner.setText(
+                f"主机启动失败：{msg.rstrip('。')}。\n"
+                "若提示端口被占用，说明已有 Win2Phone 在跑，先关掉它；"
+                "改好后点「重启主机」即可，不必关窗口。")
+            self.banner.show()
+        else:
+            self.banner.hide()
+
     def closeEvent(self, ev) -> None:       # noqa: N802
         self.stop_event.set()
         self.app.stop_host()
         ev.accept()
 
 
+def _probe_instance(app: QApplication) -> QLocalServer | None:
+    """已有实例在跑就把它叫到前台并返回 None；否则占住锁并返回 server。
+
+    这比在 start.bat 里匹配窗口标题可靠：不管从哪个入口启动，都只有一份
+    主机在跑，也就不会出现第二份抢不到 19010 后卡在错误窗口里的情况。
+    """
+    probe = QLocalSocket()
+    probe.connectToServer(INSTANCE_KEY)
+    if probe.waitForConnected(300):
+        probe.write(b"show")
+        probe.flush()
+        probe.waitForBytesWritten(300)
+        hwnd = ""
+        if probe.waitForReadyRead(500):
+            hwnd = bytes(probe.readAll()).decode("ascii", "ignore").strip()
+        probe.disconnectFromServer()
+        # 刚被用户启动的这一份才有前台权限，所以由它来置前已有窗口。
+        if hwnd.isdigit():
+            _force_foreground(int(hwnd))
+        return None
+    QLocalServer.removeServer(INSTANCE_KEY)   # 清掉上次异常退出的残骸
+    srv = QLocalServer(app)
+    srv.listen(INSTANCE_KEY)
+    return srv
+
+
+def _force_foreground(hwnd: int) -> None:
+    """把已有窗口叫到前台。
+
+    后台进程默认没有前台权限，而刚被用户双击起来的这一份通常有，所以由
+    第二份进程来做。仍失败时逐级降级，最后至少让任务栏闪一下。
+    """
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes as wt
+
+        u = ctypes.windll.user32
+        k = ctypes.windll.kernel32
+        u.ShowWindow(hwnd, 9)                     # SW_RESTORE
+        u.SetForegroundWindow(hwnd)
+        if u.GetForegroundWindow() == hwnd:
+            return
+
+        # 前台锁：临时挂到当前前台窗口的输入队列上，借它的权限置前
+        fg = u.GetForegroundWindow()
+        t_fg = u.GetWindowThreadProcessId(fg, None) if fg else 0
+        t_me = k.GetCurrentThreadId()
+        if t_fg and t_fg != t_me:
+            u.AttachThreadInput(t_me, t_fg, True)
+            u.BringWindowToTop(hwnd)
+            u.SetForegroundWindow(hwnd)
+            u.AttachThreadInput(t_me, t_fg, False)
+        if u.GetForegroundWindow() == hwnd:
+            return
+
+        u.SwitchToThisWindow(hwnd, True)
+        if u.GetForegroundWindow() == hwnd:
+            return
+
+        # 实在拿不到前台就闪任务栏，别让用户以为双击没反应
+        class FLASH(ctypes.Structure):
+            _fields_ = [("cbSize", wt.UINT), ("hwnd", wt.HWND),
+                        ("dwFlags", wt.DWORD), ("uCount", wt.UINT),
+                        ("dwTimeout", wt.DWORD)]
+
+        info = FLASH(ctypes.sizeof(FLASH), hwnd, 0xF, 3, 0)  # ALL|TIMERNOFG
+        u.FlashWindowEx(ctypes.byref(info))
+    except Exception:
+        pass
+
+
+def _raise_existing(srv: QLocalServer, win: QWidget) -> None:
+    while srv.hasPendingConnections():
+        conn = srv.nextPendingConnection()
+        conn.waitForReadyRead(200)
+        conn.readAll()
+        if win.isMinimized():
+            win.setWindowState(win.windowState() & ~Qt.WindowMinimized)
+        win.show()
+        win.raise_()
+        win.activateWindow()
+        try:
+            conn.write(str(int(win.winId())).encode("ascii"))
+            conn.flush()
+            conn.waitForBytesWritten(300)
+        except Exception:
+            pass
+        conn.disconnectFromServer()
+        conn.deleteLater()
+
+
 def main() -> int:
     cfg = parse_args()
     app = QApplication(sys.argv)
     app.setFont(QFont("Microsoft YaHei UI", 9))
+
+    guard = _probe_instance(app)
+    if guard is None:          # 已有窗口在跑，刚才已经把它调到前台
+        return 0
+
     w = MainWindow(cfg)
+    guard.newConnection.connect(lambda: _raise_existing(guard, w))
     w.show()
     return app.exec_()
 

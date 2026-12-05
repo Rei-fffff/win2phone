@@ -1,19 +1,15 @@
-"""Win2Phone 控制台 — 一个进程、一个页面。
+"""Win2Phone 控制台后端 — 主机生命周期 + adb 看门狗 + 日志回流。
 
-原来要开两个终端加一个网页：一个跑主机、一个跑控制面板、再开浏览器。
-现在这些都收进本进程：
+正常使用时由 gui.py 复用：它只 import 这个模块里的 App / LOG，自己用 PyQt
+画界面，不碰下面的网页服务。
 
-    app.py
+    gui.py
+      ├─ App                启停主机、维护 adb reverse、产出状态快照
       ├─ host.Host          视频流 + 控制通道（19010 / 19011）
-      └─ ThreadingHTTPServer 控制台页面（19012）
+      └─ ThreadingHTTPServer 旧的网页面板（只在本文件直接运行时启动）
 
-页面里能做的事：看状态、调摆放位置与方向、修 USB 端口映射、看实时日志、退出。
-日志通过替换 sys.stdout / sys.stderr 收集，所以 host 里原有的 print 全部会出现在页面上，
-同时写一份到 pc/app.log，程序没起来时可以直接看这个文件。
-
-    pythonw app.py          # 无控制台窗口（start.bat 用这个）
-    python  app.py          # 带控制台，排错时用
-    python  app.py --no-browser
+`python app.py` 仍可按老方式跑：网页控制台在 19012，浏览器里能看状态、改参数。
+这条路径留作排错兜底，习惯之后可以完全不管它。
 """
 from __future__ import annotations
 
