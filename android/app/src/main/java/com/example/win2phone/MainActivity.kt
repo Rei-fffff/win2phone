@@ -8,12 +8,14 @@ import android.media.MediaCodec
 import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.os.Bundle
+import android.os.SystemClock
 import android.util.Log
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
@@ -58,6 +60,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         private const val CONTROL_PORT = 19011
         private const val CONNECT_TIMEOUT_MS = 3000
         private const val READ_TIMEOUT_MS = 15000
+        // 一帧的时长。再密就是白发给 PC 注入队列，只会积压。
+        private const val MOVE_INTERVAL_MS = 16L
         private const val USB_HOST = "127.0.0.1"
         private const val PAGE_CONNECT = 0
         private const val PAGE_ADDRESS = 1
@@ -99,6 +103,15 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var width = 1280
     private var height = 720
 
+    // 触控状态：死区 / 拖动节流 / 点击落点抬手。
+    // Windows 判断双击只看 4×4 像素框，手指隔着玻璃点两次必然漂移，
+    // 所以「点击」要在落点抬手，只有「拖动」才跟手指走。
+    private var downX = 0f
+    private var downY = 0f
+    private var dragging = false
+    private var lastMoveMs = 0L
+    private val touchSlop by lazy { ViewConfiguration.get(this).scaledTouchSlop }
+
     // ------------------------------------------------------------------ setup
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -111,16 +124,42 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         setContentView(buildUi())
         surface.holder.addCallback(this)
         surface.setOnTouchListener { v, ev ->
-            val nx = ev.x / v.width.toFloat()
-            val ny = ev.y / v.height.toFloat()
-            val action = when (ev.actionMasked) {
-                MotionEvent.ACTION_DOWN -> "down"
-                MotionEvent.ACTION_MOVE -> "move"
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> "up"
-                else -> null
+            fun nx(x: Float) = (x / v.width.toFloat()).coerceIn(0f, 1f)
+            fun ny(y: Float) = (y / v.height.toFloat()).coerceIn(0f, 1f)
+            fun emit(action: String, x: Float, y: Float) {
+                send("""{"type":"touch","action":"$action","x":${nx(x)},"y":${ny(y)}}""")
             }
-            if (action != null) {
-                send("""{"type":"touch","action":"$action","x":$nx,"y":$ny}""")
+
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = ev.x
+                    downY = ev.y
+                    dragging = false
+                    lastMoveMs = SystemClock.elapsedRealtime()
+                    emit("down", ev.x, ev.y)
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!dragging) {
+                        val dx = ev.x - downX
+                        val dy = ev.y - downY
+                        // 死区：手指落下必然抖几像素，越过系统阈值才算拖动。
+                        if (dx * dx + dy * dy < touchSlop.toFloat() * touchSlop) {
+                            return@setOnTouchListener true
+                        }
+                        dragging = true
+                    }
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - lastMoveMs >= MOVE_INTERVAL_MS) {
+                        lastMoveMs = now
+                        emit("move", ev.x, ev.y)
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    // 点击在落点抬手；拖动才跟手指到当前位置。
+                    // 这是双击能命中的关键：Windows 的双击框只有 4×4 像素。
+                    emit("up", if (dragging) ev.x else downX,
+                        if (dragging) ev.y else downY)
+                }
             }
             true
         }

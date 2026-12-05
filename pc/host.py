@@ -77,6 +77,11 @@ from cursor import CursorCompositor     # noqa: E402
 
 SIDE_LABEL = {"right": "右", "left": "左", "top": "上", "bottom": "下"}
 
+# Windows 判断双击用 SM_CXDOUBLECLK/SM_CYDOUBLECLK，默认只有 4×4 像素。
+# 手指点两次的落点差几十像素是常态，所以要按归一化坐标缝合。
+DOUBLE_CLICK_SLOP = 0.03      # 720 宽虚拟屏约 22 px，1080 宽约 32 px
+DOUBLE_CLICK_WINDOW = 0.5     # 秒，与系统双击时间默认值一致
+
 # app.py runs under pythonw (no console); without this every ffmpeg launch
 # would flash a console window on top of whatever the user is doing.
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -322,6 +327,11 @@ class ControlHub:
         self.video_clients = 0
         self.last_error = ""
         self.last_session_end = 0.0
+        # 双击缝合状态
+        self._last_tap: tuple[float, float, float] | None = None   # (t, nx, ny)
+        self._snap: tuple[float, float] | None = None
+        self._snapped = False
+        self._moved = False
 
     # ---- state changes ----------------------------------------------------
     def refresh(self) -> None:
@@ -392,6 +402,39 @@ class ControlHub:
         self.restart.set()
         print(f"[control] scale -> {value}; video session restarts")
         return self.note
+
+    def resolve_touch(self, nx: float, ny: float, action: str) -> tuple[float, float]:
+        """Snap a second tap onto the first one so Windows sees a double click.
+
+        The phone already emits UP at the DOWN position, but two finger taps
+        still land tens of pixels apart. Windows only allows a 4x4 px box, so
+        we stitch the second tap (both DOWN and UP) to the first tap's coords.
+        A real drag clears the snap, and only a clean standalone tap becomes the
+        next anchor.
+        """
+        if action == "down":
+            now = time.time()
+            snap = None
+            if self._last_tap is not None:
+                t, lx, ly = self._last_tap
+                if (now - t <= DOUBLE_CLICK_WINDOW
+                        and abs(nx - lx) <= DOUBLE_CLICK_SLOP
+                        and abs(ny - ly) <= DOUBLE_CLICK_SLOP):
+                    snap = (lx, ly)
+            self._snap = snap
+            self._snapped = snap is not None
+            self._moved = False
+            return snap or (nx, ny)
+        if action == "move":
+            self._moved = True
+            self._snap = None
+            return nx, ny
+        # up / cancel
+        sx, sy = self._snap or (nx, ny)
+        if not self._moved and not self._snapped:
+            self._last_tap = (time.time(), nx, ny)
+        self._snap = None
+        return sx, sy
 
     # ---- status -----------------------------------------------------------
     def status(self, msg_type: str = "status") -> dict:
@@ -478,8 +521,19 @@ def serve_stream(cfg: Config, conn: socket.socket, stop: threading.Event,
     alive.set()
 
     def read_stdout() -> None:
+        """Read whatever is available, never wait for the buffer to fill.
+
+        ``BufferedReader.read(n)`` means "read until n bytes or EOF", not "read
+        at most n bytes". H.264 access units never conveniently add up to 64 KB,
+        so frames sat in the Python buffer ~100 ms before reaching the phone.
+        ``os.read`` returns immediately with whatever the pipe has.
+        """
+        fd = proc.stdout.fileno()
         while True:
-            data = proc.stdout.read(65536)
+            try:
+                data = os.read(fd, 65536)
+            except OSError:
+                break
             if not data:
                 break
             chunks.put(data)
@@ -581,8 +635,11 @@ def handle(msg: dict, hub: ControlHub, conn: socket.socket) -> dict | None:
         return hub.status()
     if kind == "touch":
         try:
-            inject_touch(hub.mon, float(msg.get("x", 0)), float(msg.get("y", 0)),
-                         str(msg.get("action", "move")))
+            nx = float(msg.get("x", 0))
+            ny = float(msg.get("y", 0))
+            action = str(msg.get("action", "move"))
+            sx, sy = hub.resolve_touch(nx, ny, action)
+            inject_touch(hub.mon, sx, sy, action)
         except (TypeError, ValueError):
             pass
         return None
