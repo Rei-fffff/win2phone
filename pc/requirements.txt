@@ -1,3 +1,4 @@
 mss>=9.0.1
 pywin32>=306
 imageio-ffmpeg>=0.6
+PyQt5>=5.15

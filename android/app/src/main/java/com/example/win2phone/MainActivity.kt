@@ -62,6 +62,15 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         private const val READ_TIMEOUT_MS = 15000
         // 一帧的时长。再密就是白发给 PC 注入队列，只会积压。
         private const val MOVE_INTERVAL_MS = 16L
+
+        // 配色：深蓝灰底 + 卡片 + 一个强调色，避免花哨
+        private const val C_BG = "#111821"
+        private const val C_CARD = "#1C2531"
+        private const val C_STROKE = "#35445A"
+        private const val C_ACCENT = "#2F7CF6"
+        private const val C_TEXT = "#E8EEF5"
+        private const val C_MUTED = "#8A9BAE"
+        private const val C_OK = "#4CAF82"
         private const val USB_HOST = "127.0.0.1"
         private const val PAGE_CONNECT = 0
         private const val PAGE_ADDRESS = 1
@@ -116,6 +125,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        window.decorView.setBackgroundColor(Color.parseColor(C_BG))
+        window.statusBarColor = Color.parseColor(C_BG)
+        window.navigationBarColor = Color.parseColor(C_BG)
         window.decorView.systemUiVisibility = (
             View.SYSTEM_UI_FLAG_FULLSCREEN
                 or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
@@ -186,52 +198,85 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         return root
     }
 
-    private fun bigButton(label: String, onClick: () -> Unit): Button =
-        Button(this).apply {
-            text = label
-            isAllCaps = false
-            textSize = 17f
-            setPadding(dp(20), dp(16), dp(20), dp(16))
-            setOnClickListener { onClick() }
+    private fun cardBox(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        background = GradientDrawable().apply {
+            setColor(Color.parseColor(C_CARD))
+            cornerRadius = dp(18).toFloat()
+            setStroke(dp(1), Color.parseColor(C_STROKE))
         }
+        setPadding(dp(20), dp(20), dp(20), dp(20))
+    }
+
+    private fun styledButton(label: String, primary: Boolean,
+                             onClick: () -> Unit): Button = Button(this).apply {
+        text = label
+        isAllCaps = false
+        textSize = 16f
+        setTextColor(Color.WHITE)
+        setPadding(dp(20), dp(16), dp(20), dp(16))
+        background = GradientDrawable().apply {
+            setColor(Color.parseColor(if (primary) C_ACCENT else C_CARD))
+            cornerRadius = dp(14).toFloat()
+            if (!primary) setStroke(dp(1), Color.parseColor(C_STROKE))
+        }
+        setOnClickListener { onClick() }
+    }
+
+    private fun bigButton(label: String, onClick: () -> Unit): Button =
+        styledButton(label, false, onClick)
+
+    private fun primaryButton(label: String, onClick: () -> Unit): Button =
+        styledButton(label, true, onClick)
 
     private fun title(text: String, size: Float): TextView =
         TextView(this).apply {
             this.text = text
             textSize = size
-            setTextColor(Color.WHITE)
+            setTextColor(Color.parseColor(C_TEXT))
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
         }
 
     private fun hint(text: String): TextView =
         TextView(this).apply {
             this.text = text
-            textSize = 12f
-            setTextColor(Color.parseColor("#9E9E9E"))
+            textSize = 13f
+            setTextColor(Color.parseColor(C_MUTED))
+            setLineSpacing(dp(4).toFloat(), 1f)
         }
 
     /** Page 1: pick the transport. USB connects immediately. */
     private fun buildConnectPage(): View {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(28), dp(80), dp(28), dp(28))
+            setPadding(dp(24), dp(72), dp(24), dp(24))
         }
-        box.addView(title("Win2Phone", 28f))
+        box.addView(title("Win2Phone", 30f))
+        box.addView(TextView(this).apply { height = dp(6) })
         box.addView(hint("把手机变成电脑的第二块屏"))
-        box.addView(TextView(this).apply { height = dp(48) })
+        box.addView(TextView(this).apply { height = dp(32) })
 
-        box.addView(bigButton("USB 连接（推荐）") { startConnection(USB_HOST) })
-        box.addView(TextView(this).apply { height = dp(12) })
-        box.addView(bigButton("网络 / WiFi 连接") { showPage(PAGE_ADDRESS) })
-
-        box.addView(TextView(this).apply { height = dp(28) })
-        connectStatus = hint("未连接")
-        box.addView(connectStatus)
+        val actions = cardBox()
+        actions.addView(primaryButton("USB 连接（推荐）") { startConnection(USB_HOST) })
+        actions.addView(TextView(this).apply { height = dp(12) })
+        actions.addView(bigButton("网络 / WiFi 连接") { showPage(PAGE_ADDRESS) })
+        box.addView(actions)
         box.addView(TextView(this).apply { height = dp(16) })
-        box.addView(hint(
-            "USB 模式需要电脑先执行：\n" +
-            "adb reverse tcp:19010 tcp:19010\n" +
-            "adb reverse tcp:19011 tcp:19011\n" +
-            "并保持 host.py 正在运行"))
+
+        val statusCard = cardBox()
+        statusCard.addView(hint("连接状态"))
+        statusCard.addView(TextView(this).apply { height = dp(8) })
+        connectStatus = hint("未连接")
+        statusCard.addView(connectStatus)
+        box.addView(statusCard)
+        box.addView(TextView(this).apply { height = dp(16) })
+
+        val info = cardBox()
+        info.addView(hint(
+            "USB 模式会自动建立端口映射，\n" +
+            "不需要 root，也不需要同一网络。\n" +
+            "首次使用请确保电脑已打开 Win2Phone。"))
+        box.addView(info)
         return box
     }
 
@@ -239,25 +284,33 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private fun buildAddressPage(): View {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(28), dp(80), dp(28), dp(28))
+            setPadding(dp(24), dp(72), dp(24), dp(24))
         }
-        box.addView(title("网络投屏", 24f))
+        box.addView(title("网络投屏", 26f))
         box.addView(hint("手机与电脑须在同一局域网"))
-        box.addView(TextView(this).apply { height = dp(32) })
+        box.addView(TextView(this).apply { height = dp(28) })
 
+        val form = cardBox()
         hostEdit = EditText(this).apply {
             hint = "电脑局域网 IP，例如 192.168.1.10"
             setText(getSharedPreferences(PREFS, MODE_PRIVATE)
                 .getString(KEY_LAST_HOST, "") ?: "")
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.parseColor("#757575"))
+            setTextColor(Color.parseColor(C_TEXT))
+            setHintTextColor(Color.parseColor("#6B7B8F"))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#111821"))
+                cornerRadius = dp(10).toFloat()
+                setStroke(dp(1), Color.parseColor(C_STROKE))
+            }
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            isSingleLine = true
         }
-        box.addView(hostEdit, LinearLayout.LayoutParams(
+        form.addView(hostEdit, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        box.addView(TextView(this).apply { height = dp(20) })
+        form.addView(TextView(this).apply { height = dp(18) })
 
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        row.addView(bigButton("开始投屏") {
+        val go = styledButton("开始投屏", true) {
             val h = hostEdit.text.toString().trim()
             if (h.isEmpty()) {
                 toast("请填写电脑的 IP 地址")
@@ -266,15 +319,19 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                     .putString(KEY_LAST_HOST, h).apply()
                 startConnection(h)
             }
-        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        row.addView(go, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.5f))
         row.addView(bigButton("返回") { showPage(PAGE_CONNECT) },
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        box.addView(row, LinearLayout.LayoutParams(
+        form.addView(row, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        box.addView(form)
+        box.addView(TextView(this).apply { height = dp(16) })
 
-        box.addView(TextView(this).apply { height = dp(24) })
+        val statusCard = cardBox()
         addressStatus = hint("未连接")
-        box.addView(addressStatus)
+        statusCard.addView(addressStatus)
+        box.addView(statusCard)
         return box
     }
 
@@ -290,16 +347,16 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 
         val disconnect = Button(this).apply {
-            text = "断开"
+            text = "⏻  断开"
             isAllCaps = false
             textSize = 14f
             setTextColor(Color.WHITE)
-            setPadding(dp(22), dp(10), dp(22), dp(10))
+            setPadding(dp(22), dp(11), dp(22), dp(11))
             background = GradientDrawable().apply {
-                setColor(0xB3000000.toInt())
+                setColor(0xD91B2430.toInt())
                 cornerRadius = dp(22).toFloat()
+                setStroke(dp(1), 0x44FFFFFF.toInt())
             }
-            alpha = 0.82f
             setOnClickListener { stopStreaming() }
         }
         val lp = FrameLayout.LayoutParams(

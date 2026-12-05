@@ -8,16 +8,16 @@ set "SLEEP=%SystemRoot%\System32\timeout.exe"
 
 if not exist "%PYW%" goto :noenv
 
-rem Already running? just open the page, never start a second host.
-netstat -ano | findstr ":19012" | findstr "LISTENING" >nul
-if not errorlevel 1 goto :open
+rem Already running? bring the window forward instead of starting a second host.
+tasklist /FI "IMAGENAME eq pythonw.exe" /FI "WINDOWTITLE eq Win2Phone*" | findstr /i "pythonw" >nul
+if not errorlevel 1 goto :fore
 
-start "" "%PYW%" app.py
+start "" "%PYW%" gui.py
 
 set /a n=0
 :wait
 %SLEEP% /t 1 /nobreak >nul 2>nul
-netstat -ano | findstr ":19012" | findstr "LISTENING" >nul
+netstat -ano | findstr ":19010" | findstr "LISTENING" >nul
 if not errorlevel 1 goto :done
 set /a n+=1
 if %n% lss 15 goto :wait
@@ -29,8 +29,8 @@ echo ------------------------------------------------------------
 pause
 exit /b 1
 
-:open
-start "" "http://127.0.0.1:19012/"
+:fore
+echo Win2Phone is already running.
 exit /b 0
 
 :noenv

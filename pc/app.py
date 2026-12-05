@@ -263,7 +263,7 @@ class App:
                 if have:
                     text = "USB 端口映射就绪"
                 elif not devs:
-                    text = msg or "未检测到设备"
+                    text = "未检测到 USB 设备（WiFi 模式可忽略）"
                 else:
                     text = "端口映射缺失（空闲时会自动重建）"
                 res = {"ok": have, "devices": devs, "rules": rules,

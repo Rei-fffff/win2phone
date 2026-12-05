@@ -321,7 +321,7 @@ class ControlHub:
         self.video_clients = 0
         self.last_error = ""
         self.last_session_end = 0.0
-        self.capture_backend = "gdi"
+        self.capture_backend = ""     # 空 = 还没有视频会话，尚未选定
         self.capture_note = ""
         # 双击缝合状态
         self._last_tap: tuple[float, float, float] | None = None   # (t, nx, ny)

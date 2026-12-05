@@ -46,7 +46,7 @@ ddagrab 路径的细节：
 |---|---|---|
 | Windows | 10 / 11 x64 | 显示配置 API（SetDisplayConfig） |
 | [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) | 25.7.x | 唯一的第三方组件，提供那块虚拟屏 |
-| Python | 3.10+ | 运行 `pc/` 下的主机与面板 |
+| Python | 3.10+ | 运行 `pc/` 下的主机与窗口（PyQt5 见 `requirements.txt`） |
 | FFmpeg | 由 `imageio-ffmpeg` 自带 | H.264 编码；N 卡走 NVENC，无 N 卡自动回退 libx264 |
 | mss / pywin32 | 见 `pc/requirements.txt` | mss 只用于回退抓屏，pywin32 用于 Win32 调用 |
 
@@ -64,13 +64,14 @@ ddagrab 路径的细节：
 
 ```
 win2phone/
-├─ start.bat                    一键启动（无控制台窗口，直接开页面）
+├─ start.bat                    一键启动（单窗口，无控制台窗口、无浏览器）
 ├─ protocol.md                  视频帧格式与控制消息定义
 ├─ screenshot.png               手机端实拍（虚拟屏内容）
 ├─ p1_connect.png               手机端连接界面截图
 ├─ pc/                          Windows 端
-│  ├─ app.py                    控制台：主机 + 网页界面跑在同一个进程里
-│  ├─ host.py                   主机：抓屏 → H.264 → TCP、控制通道、虚拟屏生命周期
+│  ├─ gui.py                    单窗口控制台（PyQt5），打开即启动主机
+│  ├─ app.py                    控制台后端：主机生命周期 + adb 看门狗
+│  ├─ host.py                   主机：采集 → H.264 → TCP、控制通道、虚拟屏生命周期
 │  ├─ capture.py                采集后端：探测 DXGI 输出、ddagrab / mss 选择与回退
 │  ├─ display.py                虚拟显示器：枚举、接入/摘除、定位、改分辨率
 │  ├─ cursor.py                 把鼠标光标合成进视频帧
@@ -105,7 +106,7 @@ copy /Y "%~dp0pc\vdd_settings.xml" "C:\VirtualDisplayDriver\vdd_settings.xml"
 
 装完设备管理器里会出现 `Virtual Display Driver`。`vdd_settings.xml` 定义了 8 个模式，
 全部是手机原生 9:20 比例（竖屏 1080/810/720/540 宽，横屏对应旋转 90°），
-供页面上的「③ 分辨率 / 字号」四档切换使用。
+供窗口里的「③ 分辨率 / 字号」四档切换使用。
 **改过这个文件后要重启虚拟屏设备**（管理员：`devcon restart Root\MttVDD`）才生效。
 
 > ⚠️ 更新显卡驱动前先卸载 VDD，否则可能黑屏。
@@ -138,28 +139,27 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 ### 启动
 
-双击工程根目录的 **`start.bat`**。只开一个浏览器页面，**没有控制台窗口**：
+双击工程根目录的 **`start.bat`**。只开**一个窗口**：窗口出现的同时主机已经跑起来了，
+不需要浏览器，也没有第二个终端。
 
-- 第一次双击 → 后台拉起 `app.py`，等端口就绪后自动打开 <http://127.0.0.1:19012/>
-- 已经在跑 → 直接帮你打开页面，不会再起第二份（避免两个主机抢端口）
+- 第一次双击 → 后台拉起 `gui.py`（无控制台窗口），窗口内自动启动主机
+- 已经在跑 → 直接把窗口置前，不会再起第二份（避免两个主机抢端口）
 
 启动瞬间屏幕会闪一下——Windows 挂上了一块新显示器，正常现象。
 
-需要改参数时用命令行（`python` 而不是 `pythonw`，可以看到实时输出）：
+需要改参数时用命令行（`python` 而不是 `pythonw`，窗口仍在，只是多个终端看输出）：
 
 ```bash
 cd pc
-.venv/Scripts/python.exe app.py                        # 30fps / 14M / 竖屏 67% / 主屏右侧
-.venv/Scripts/python.exe app.py --scale 50             # 字再大一号（540×1200）
-.venv/Scripts/python.exe app.py --capture gdi           # 强制用 mss 抓屏（排错用）
-.venv/Scripts/python.exe app.py --side left            # 摆到左侧
-.venv/Scripts/python.exe app.py --no-browser           # 不自动开浏览器
-.venv/Scripts/python.exe app.py --list                 # 只看显示器状态后退出
+.venv/Scripts/python.exe gui.py --scale 50          # 字再大一号（540×1200）
+.venv/Scripts/python.exe gui.py --capture gdi       # 强制用 mss 抓屏（排错用）
+.venv/Scripts/python.exe gui.py --side left         # 摆到左侧
+.venv/Scripts/python.exe gui.py --list              # 只看显示器状态后退出
 ```
 
-### 页面
+### 窗口
 
-所有操作都在同一个页面里，五块可折叠：
+所有操作都在同一个窗口里，从上到下：
 
 | 区块 | 作用 |
 |---|---|
@@ -167,7 +167,7 @@ cd pc
 | **① 手机摆放位置** | 上 / 左 / 右 / 下，决定鼠标从哪条边穿过去；改的是 Windows 里虚拟屏的实际位置 |
 | **② 屏幕方向** | 横屏 / 竖屏，切换会改虚拟屏分辨率，手机自动旋转并重连（约 1 秒中断） |
 | **③ 分辨率 / 字号** | 100 / 75 / 67 / 50% 四档。档位越低桌面元素越大、字越好读 |
-| **④ USB 连接** | adb 设备状态、端口映射状态，可手动「重建端口映射」 |
+| **④ USB 端口映射** | adb 设备状态、映射状态，可手动「重建映射」 |
 | **⑤ 日志** | 实时日志，等同于原来的控制台输出 |
 
 **关于字号**：虚拟屏的 Windows 缩放固定 100%，所以「字小」是因为 1080×2400 在 6.5 寸屏上像素太密。
@@ -189,7 +189,7 @@ cd pc
 | 重启主机 | 改完参数或画面卡住时用；会保留虚拟屏，不闪屏 |
 | 退出 | 停止投屏并**移除虚拟显示器**，困在上面的窗口自动弹回主屏 |
 
-日志同时写一份到 `pc/app.log`，页面打不开时直接看这个文件。
+日志同时写一份到 `pc/app.log`，窗口没起来时直接看这个文件。
 
 ### 连接手机
 
@@ -206,7 +206,7 @@ cd pc
 
 ### 停止
 
-点页面右上角「退出」。虚拟屏会从 Windows 里消失。
+点窗口右下角「退出」。虚拟屏会从 Windows 里消失。
 
 手机端点「断开」只会停止投屏，虚拟屏保留，下次连上立刻出画——这是刻意的：
 反复摘除/挂载虚拟屏会让 Windows 重新枚举显示器，每次都会闪屏。
@@ -218,8 +218,8 @@ cd pc
 
 | 现象 | 原因与处理 |
 |---|---|
-| 页面提示「主机未运行」 | 看「④ 日志」里的报错。最常见是端口被占（提示已有一个主机在跑）或 VDD 没装好 |
-| 页面显示 `display_applied: false` | VDD 没装好或虚拟屏没接入桌面。跑 `app.py --list` 确认有 `Virtual Display Driver` 且不是 detached |
+| 窗口提示「主机未运行」 | 看「⑤ 日志」里的报错。最常见是端口被占（已有一个主机在跑）或 VDD 没装好 |
+| 窗口显示 `display_applied: false` | VDD 没装好或虚拟屏没接入桌面。跑 `gui.py --list` 确认有 `Virtual Display Driver` 且不是 detached |
 | 手机连不上，报 `ConnectException` | 先看「③ USB 连接」里的端口映射状态，点一次「重建端口映射」。仍不行就查 19010 端口是否在监听 |
 | 之前能连，过一会儿就连不上 | USB 重新枚举会让 `adb reverse` 失效。控制台空闲时每 5 秒检查并自动重建，也可以手动重建 |
 | 启动就报端口占用 | 已经有一个 Win2Phone 在跑（可能是隐藏窗口的 `pythonw.exe`），先退掉它 |
